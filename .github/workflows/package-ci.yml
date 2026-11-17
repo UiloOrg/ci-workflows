@@ -19,16 +19,12 @@ on:
         description: 内部 @uilo registry；为空时沿用仓库 .npmrc
         type: string
         default: ''
-      install-browser:
-        description: 是否安装 Playwright Chromium
-        type: boolean
-        default: true
     secrets:
-      rules-token:
-        description: 读取私有规则 submodule 的 token（UILO_RULES_TOKEN）
+      UILO_RULES_TOKEN:
+        description: 读取私有规则 submodule 的 token
         required: false
-      registry-token:
-        description: 内部 registry 认证 token（UILO_REGISTRY_TOKEN）
+      UILO_REGISTRY_TOKEN:
+        description: 内部 registry 认证 token
         required: false
 
 permissions:
@@ -42,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ secrets.rules-token || github.token }}
+          token: ${{ secrets.UILO_RULES_TOKEN || github.token }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -57,14 +53,23 @@ jobs:
         if: inputs.registry != ''
         env:
           REGISTRY: ${{ inputs.registry }}
-          REGISTRY_TOKEN: ${{ secrets.registry-token }}
+          REGISTRY_TOKEN: ${{ secrets.UILO_REGISTRY_TOKEN }}
         run: |
           node -e "const u = new URL(process.env.REGISTRY); const fs = require('node:fs'); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\n' + '//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\n');"
 
       - run: pnpm install --frozen-lockfile
 
+      - name: 探测浏览器测试
+        id: browser
+        run: |
+          if grep -q '"@vitest/browser"' package.json; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 安装 Playwright Chromium
-        if: inputs.install-browser
+        if: steps.browser.outputs.needed == 'true'
         run: npx --yes playwright@${{ inputs.playwright-version }} install --with-deps chromium
 
       - run: pnpm run ${{ inputs.script }}
