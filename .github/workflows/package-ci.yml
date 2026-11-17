@@ -18,7 +18,7 @@ on:
       registry:
         description: 内部 @uilo registry；为空时沿用仓库 .npmrc
         type: string
-        default: ''
+        default: https://npm.pkg.github.com
     secrets:
       UILO_RULES_TOKEN:
         description: 读取私有规则 submodule 的 token
@@ -55,6 +55,10 @@ jobs:
           REGISTRY: ${{ inputs.registry }}
           REGISTRY_TOKEN: ${{ secrets.UILO_REGISTRY_TOKEN }}
         run: |
+          if [ -z "$REGISTRY_TOKEN" ]; then
+            echo "::error::缺少 UILO_REGISTRY_TOKEN，无法安装 @uilo 内部包"
+            exit 1
+          fi
           node -e "const u = new URL(process.env.REGISTRY); const fs = require('node:fs'); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\n' + '//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\n');"
 
       - run: pnpm install --frozen-lockfile
