@@ -1,0 +1,70 @@
+name: Package CI
+
+on:
+  workflow_call:
+    inputs:
+      script:
+        description: 要执行的 package.json 脚本
+        type: string
+        default: ci
+      node-version-file:
+        description: Node 版本文件
+        type: string
+        default: .nvmrc
+      playwright-version:
+        description: Playwright 版本（需与 package.json 一致）
+        type: string
+        default: 1.65.1
+      registry:
+        description: 内部 @uilo registry；为空时沿用仓库 .npmrc
+        type: string
+        default: ''
+      install-browser:
+        description: 是否安装 Playwright Chromium
+        type: boolean
+        default: true
+    secrets:
+      rules-token:
+        description: 读取私有规则 submodule 的 token（UILO_RULES_TOKEN）
+        required: false
+      registry-token:
+        description: 内部 registry 认证 token（UILO_REGISTRY_TOKEN）
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.rules-token || github.token }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ inputs.node-version-file }}
+          cache: pnpm
+
+      - name: 配置内部 registry
+        if: inputs.registry != ''
+        env:
+          REGISTRY: ${{ inputs.registry }}
+          REGISTRY_TOKEN: ${{ secrets.registry-token }}
+        run: |
+          node -e "const u = new URL(process.env.REGISTRY); const fs = require('node:fs'); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\n' + '//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\n');"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: 安装 Playwright Chromium
+        if: inputs.install-browser
+        run: npx --yes playwright@${{ inputs.playwright-version }} install --with-deps chromium
+
+      - run: pnpm run ${{ inputs.script }}
