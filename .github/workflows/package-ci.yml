@@ -76,4 +76,13 @@ jobs:
         if: steps.browser.outputs.needed == 'true'
         run: npx --yes playwright@${{ inputs.playwright-version }} install --with-deps chromium
 
+      - name: 生成规则索引
+        run: |
+          if grep -q '"test:rules".*uilo-agents-md' package.json; then
+            pnpm exec uilo-agents-md build
+          fi
+          if grep -q '"test:rules".*src/cli.mjs' package.json; then
+            node src/cli.mjs build
+          fi
+
       - run: pnpm run ${{ inputs.script }}
