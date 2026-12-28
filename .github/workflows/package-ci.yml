@@ -19,6 +19,9 @@ on:
       UILO_RULES_TOKEN:
         description: 兼容旧调用方的可选 token；公开子模块默认使用 github.token
         required: false
+      UILO_SUBMODULE_TOKEN:
+        description: 可选，读取私有规则 submodule 的 token；留空使用 github.token
+        required: false
       UILO_REGISTRY_TOKEN:
         description: 可选内部 registry 认证 token（仅配置自定义 registry 时需要）
         required: false
@@ -34,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-          token: ${{ github.token }}
+          token: ${{ secrets.UILO_SUBMODULE_TOKEN || github.token }}
 
       - uses: pnpm/action-setup@v4
         with:
