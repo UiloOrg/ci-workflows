@@ -11,10 +11,6 @@ on:
         description: Node 版本
         type: string
         default: '24'
-      playwright-version:
-        description: Playwright 版本（需与 package.json 一致）
-        type: string
-        default: 1.65.1
       registry:
         description: 可选内部 @uilo registry；留空时使用公网 npm
         type: string
@@ -74,7 +70,7 @@ jobs:
 
       - name: 安装 Playwright Chromium
         if: steps.browser.outputs.needed == 'true'
-        run: npx --yes playwright@${{ inputs.playwright-version }} install --with-deps chromium
+        run: pnpm exec playwright install --with-deps chromium chromium-headless-shell
 
       - name: 生成规则索引
         run: |
