@@ -73,12 +73,20 @@ jobs:
 
       - name: 安装 Playwright Chromium
         if: steps.browser.outputs.needed == 'true'
-        run: pnpm exec playwright install --with-deps chromium chromium-headless-shell
+        run: |
+          versions=$(grep -oE 'playwright@[0-9]+\.[0-9]+\.[0-9]+' pnpm-lock.yaml | sed 's/^playwright@//' | sort -u)
+          if [ -z "$versions" ]; then
+            versions=$(pnpm exec playwright --version | awk '{print $2}')
+          fi
+          for version in $versions; do
+            echo "Installing Playwright $version"
+            npx --yes "playwright@$version" install --with-deps chromium chromium-headless-shell
+          done
 
       - name: 生成规则索引
         run: |
           if grep -q '"test:rules".*uilo-agents-md' package.json; then
-            pnpm exec uilo-agents-md build
+            pnpm exec uilo-agents-md build --workspace
           fi
           if grep -q '"test:rules".*src/cli.mjs' package.json; then
             node src/cli.mjs build
