@@ -7,10 +7,10 @@ on:
         description: 要执行的 package.json 脚本
         type: string
         default: ci
-      node-version-file:
-        description: Node 版本文件
+      node-version:
+        description: Node 版本
         type: string
-        default: .nvmrc
+        default: '24'
       playwright-version:
         description: Playwright 版本（需与 package.json 一致）
         type: string
@@ -46,7 +46,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version-file: ${{ inputs.node-version-file }}
+          node-version: ${{ inputs.node-version }}
           cache: pnpm
 
       - name: 配置内部 registry
