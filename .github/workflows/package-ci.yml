@@ -80,7 +80,12 @@ jobs:
           fi
           for version in $versions; do
             echo "Installing Playwright $version"
-            npx --yes "playwright@$version" install --with-deps chromium chromium-headless-shell
+            cli="node_modules/.pnpm/playwright@${version}/node_modules/playwright/cli.js"
+            if [ -f "$cli" ]; then
+              node "$cli" install --with-deps chromium chromium-headless-shell
+            else
+              npx --yes "playwright@$version" install --with-deps chromium chromium-headless-shell
+            fi
           done
 
       - name: 生成规则索引
