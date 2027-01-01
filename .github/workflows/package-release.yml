@@ -255,13 +255,21 @@ jobs:
           TAG: ${{ steps.state.outputs.tag }}
         run: |
           set -euo pipefail
+          git config user.name 'UiloAgent DsV4.1'
+          git config user.email '35365908+Binote@users.noreply.github.com'
           git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
           git push origin "refs/tags/${TAG}"
           git rev-parse "$TAG"
 
       - name: Prepublish guard
         if: steps.state.outputs.skip != 'true'
-        run: pnpm exec uilo-release prepublish-guard
+        run: |
+          set -euo pipefail
+          if [ -f scripts/release.mjs ]; then
+            node scripts/release.mjs prepublish-guard
+          else
+            pnpm exec uilo-release prepublish-guard
+          fi
 
       - name: Build once
         if: steps.state.outputs.skip != 'true'
@@ -286,7 +294,13 @@ jobs:
 
       - name: Verify published package
         if: steps.state.outputs.skip != 'true'
-        run: pnpm exec uilo-release verify
+        run: |
+          set -euo pipefail
+          if [ -f scripts/release.mjs ]; then
+            node scripts/release.mjs verify
+          else
+            pnpm exec uilo-release verify
+          fi
 
       - name: Create or update GitHub Release
         if: steps.state.outputs.skip != 'true'
