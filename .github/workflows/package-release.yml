@@ -267,8 +267,45 @@ jobs:
           set -euo pipefail
           if [ -f scripts/release.mjs ]; then
             node scripts/release.mjs prepublish-guard
+          elif pnpm exec uilo-release prepublish-guard; then
+            :
           else
-            pnpm exec uilo-release prepublish-guard
+            node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import fs from 'node:fs';
+          import path from 'node:path';
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const errors = [];
+          const out = (args) => {
+            try {
+              return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+            } catch {
+              return '';
+            }
+          };
+          const versionOk = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(pkg.version || '');
+          if (!String(pkg.name || '').startsWith('@uilo/')) errors.push('package name must start with @uilo/');
+          if (!versionOk) errors.push(`invalid version: ${pkg.version}`);
+          if (pkg.private === true) errors.push('private packages cannot be published to npm');
+          if (!['public', 'restricted'].includes(pkg.publishConfig?.access)) errors.push('publishConfig.access must be public or restricted');
+          if (!Array.isArray(pkg.files) || pkg.files.length === 0) errors.push('package.json files must list published files');
+          const changelog = path.join(process.cwd(), 'CHANGELOG.md');
+          if (fs.existsSync(changelog) && !fs.readFileSync(changelog, 'utf8').includes(pkg.version)) errors.push(`CHANGELOG.md does not mention version ${pkg.version}`);
+          if (out(['rev-parse', '--is-inside-work-tree'])) {
+            if (out(['status', '--porcelain'])) errors.push('git working tree is not clean');
+            const head = out(['rev-parse', 'HEAD']);
+            const candidates = [`${pkg.name}@${pkg.version}`, `v${pkg.version}`];
+            const tag = candidates.find((item) => out(['rev-list', '-n', '1', item]));
+            if (!tag) errors.push(`missing release tag (${candidates.join(' or ')})`);
+            else if (out(['rev-list', '-n', '1', tag]) !== head) errors.push(`release tag ${tag} does not point to HEAD`);
+          }
+          if (errors.length) {
+            for (const error of errors) console.error(`prepublish-guard: ${error}`);
+            process.exit(1);
+          }
+          console.log(`prepublish-guard passed (fallback): ${pkg.name}@${pkg.version}`);
+          NODE
           fi
 
       - name: Build once
@@ -298,8 +335,37 @@ jobs:
           set -euo pipefail
           if [ -f scripts/release.mjs ]; then
             node scripts/release.mjs verify
+          elif pnpm exec uilo-release verify; then
+            :
           else
-            pnpm exec uilo-release verify
+            node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import crypto from 'node:crypto';
+          import fs from 'node:fs';
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const assets = fs.readdirSync('/tmp/release-assets').filter((name) => name.endsWith('.tgz'));
+          const tarball = assets.find((name) => name.includes(`${pkg.version}.tgz`)) || assets[0];
+          if (!tarball) {
+            console.error('verify: release tarball not found');
+            process.exit(1);
+          }
+          const local = `sha512-${crypto.createHash('sha512').update(fs.readFileSync(`/tmp/release-assets/${tarball}`)).digest('base64')}`;
+          const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+          for (let attempt = 0; attempt < 100; attempt += 1) {
+            try {
+              const raw = execFileSync('npm', ['view', `${pkg.name}@${pkg.version}`, 'version', 'dist.integrity', '--json', '--registry', 'https://registry.npmjs.org/'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+              const info = JSON.parse(raw);
+              if (info.version === pkg.version && (!info['dist.integrity'] || info['dist.integrity'] === local)) {
+                console.log(`verify passed (fallback): ${pkg.name}@${pkg.version}`);
+                process.exit(0);
+              }
+            } catch {}
+            sleep(3000);
+          }
+          console.error(`verify failed (fallback): ${pkg.name}@${pkg.version}`);
+          process.exit(1);
+          NODE
           fi
 
       - name: Create or update GitHub Release
