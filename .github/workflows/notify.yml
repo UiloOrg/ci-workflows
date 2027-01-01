@@ -79,6 +79,10 @@ jobs:
             cat /tmp/uilo-notify/body.txt
             echo
             echo "UILO_NOTIFY_BODY_EOF"
+            echo "html_body<<UILO_NOTIFY_HTML_BODY_EOF"
+            cat /tmp/uilo-notify/body.html
+            echo
+            echo "UILO_NOTIFY_HTML_BODY_EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Send review email
@@ -94,7 +98,7 @@ jobs:
           to: ${{ secrets.REVIEW_EMAIL }}
           from: ${{ secrets.SMTP_FROM }}
           body: ${{ steps.mail.outputs.body }}
-          content_type: text/html
+          html_body: ${{ steps.mail.outputs.html_body }}
 
       - name: Record notification dedupe marker
         if: steps.prepare.outputs.has_pr == 'true' && steps.cache.outputs.cache-hit != 'true'
