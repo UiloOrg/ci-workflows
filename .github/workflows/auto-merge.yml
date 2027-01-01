@@ -1,0 +1,33 @@
+name: Auto Merge
+
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: Pull request number
+        type: string
+        required: true
+      reviewer:
+        description: Required approver login
+        type: string
+        default: Binote
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event.review.state == 'approved' &&
+      github.event.review.user.login == inputs.reviewer &&
+      github.event.pull_request.base.ref == 'main' &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge (squash only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr merge --auto --squash "${{ inputs.pr-number }}" --repo "${{ github.repository }}"

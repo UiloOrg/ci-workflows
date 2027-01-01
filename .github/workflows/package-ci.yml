@@ -4,26 +4,29 @@ on:
   workflow_call:
     inputs:
       script:
-        description: 要执行的 package.json 脚本
+        description: package.json script to execute
         type: string
         default: ci
-      node-version:
-        description: Node 版本
+      node-version-file:
+        description: Node version file used by setup-node and uilo-ci validation
         type: string
-        default: '24'
+        default: .nvmrc
       registry:
-        description: 可选内部 @uilo registry；留空时使用公网 npm
+        description: Optional internal @uilo registry URL; empty uses public npm
         type: string
         default: ''
     secrets:
-      UILO_RULES_TOKEN:
-        description: 兼容旧调用方的可选 token；公开子模块默认使用 github.token
+      UILO_SUBMODULE_READ_TOKEN:
+        description: Read-only token for private rule submodules; defaults to github.token
         required: false
-      UILO_SUBMODULE_TOKEN:
-        description: 可选，读取私有规则 submodule 的 token；留空使用 github.token
+      UILO_REGISTRY_READ_TOKEN:
+        description: Read-only token for the internal registry when configured
         required: false
-      UILO_REGISTRY_TOKEN:
-        description: 可选内部 registry 认证 token（仅配置自定义 registry 时需要）
+      UILO_RULES_READ_TOKEN:
+        description: Read-only rules token for package checks
+        required: false
+      UILO_HUB_SERVER_RELEASE_READ_TOKEN:
+        description: Read-only hub/server private release artifact token (hub/admin only)
         required: false
 
 permissions:
@@ -34,67 +37,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           submodules: recursive
-          token: ${{ secrets.UILO_SUBMODULE_TOKEN || github.token }}
+          token: ${{ secrets.UILO_SUBMODULE_READ_TOKEN || github.token }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
         with:
           version: 9.15.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version-file }}
           cache: pnpm
 
-      - name: 配置内部 registry
-        if: inputs.registry != ''
+      - name: Install dependencies
         env:
           REGISTRY: ${{ inputs.registry }}
-          REGISTRY_TOKEN: ${{ secrets.UILO_REGISTRY_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.UILO_REGISTRY_READ_TOKEN }}
         run: |
-          if [ -z "$REGISTRY_TOKEN" ]; then
-            echo "::error::缺少 UILO_REGISTRY_TOKEN，无法安装 @uilo 内部包"
-            exit 1
-          fi
-          node -e "const u = new URL(process.env.REGISTRY); const fs = require('node:fs'); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\n' + '//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\n');"
-
-      - run: pnpm install --frozen-lockfile
-
-      - name: 探测浏览器测试
-        id: browser
-        run: |
-          if grep -q '"@vitest/browser"' package.json; then
-            echo "needed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "needed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 安装 Playwright Chromium
-        if: steps.browser.outputs.needed == 'true'
-        run: |
-          versions=$(grep -oE 'playwright@[0-9]+\.[0-9]+\.[0-9]+' pnpm-lock.yaml | sed 's/^playwright@//' | sort -u)
-          if [ -z "$versions" ]; then
-            versions=$(pnpm exec playwright --version | awk '{print $2}')
-          fi
-          for version in $versions; do
-            echo "Installing Playwright $version"
-            cli="node_modules/.pnpm/playwright@${version}/node_modules/playwright/cli.js"
-            if [ -f "$cli" ]; then
-              node "$cli" install --with-deps chromium chromium-headless-shell
-            else
-              npx --yes "playwright@$version" install --with-deps chromium chromium-headless-shell
+          set -euo pipefail
+          if [ -n "$REGISTRY" ]; then
+            if [ -z "$REGISTRY_TOKEN" ]; then
+              echo "::error::UILO_REGISTRY_READ_TOKEN is required when registry is configured"
+              exit 1
             fi
-          done
-
-      - name: 生成规则索引
-        run: |
-          if grep -q '"test:rules".*uilo-agents-md' package.json; then
-            pnpm exec uilo-agents-md build --workspace
+            node -e "const fs = require('node:fs'); const u = new URL(process.env.REGISTRY); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\\n//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\\n');"
           fi
-          if grep -q '"test:rules".*src/cli.mjs' package.json; then
-            node src/cli.mjs build
-          fi
+          pnpm install --frozen-lockfile --ignore-workspace
 
-      - run: pnpm run ${{ inputs.script }}
+      - name: Run package CI
+        env:
+          UILO_RULES_READ_TOKEN: ${{ secrets.UILO_RULES_READ_TOKEN }}
+          UILO_HUB_SERVER_RELEASE_READ_TOKEN: ${{ secrets.UILO_HUB_SERVER_RELEASE_READ_TOKEN }}
+        run: pnpm run ${{ inputs.script }}

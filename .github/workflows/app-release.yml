@@ -1,0 +1,169 @@
+name: App Release
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Pinned commit SHA of UiloOrg/ci-workflows
+        type: string
+        required: true
+      project-name:
+        description: Application/repository name
+        type: string
+        required: true
+      head-sha:
+        description: Commit SHA to build and release
+        type: string
+        required: true
+      runner:
+        description: Runner label for the release job
+        type: string
+        default: ubuntu-latest
+      install-command:
+        description: Install command (empty to skip)
+        type: string
+        default: pnpm install --frozen-lockfile --ignore-workspace
+      build-command:
+        description: Build command
+        type: string
+        required: true
+      test-command:
+        description: Optional test/release-gate command
+        type: string
+        default: ''
+      artifact-path:
+        description: Directory packed into the release tarball
+        type: string
+        required: true
+      artifact-base:
+        description: Release artifact basename (version appended)
+        type: string
+        required: true
+      extra-files:
+        description: Additional files uploaded as release assets (space separated)
+        type: string
+        default: ''
+      run-url:
+        description: CI run URL for notification
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notify
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Prepare app release confirmation email
+        id: mail
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node .ci-workflows/.github/scripts/notify-request.mjs \
+            --kind release \
+            --name "${{ inputs.project-name }}" \
+            --repo "${{ github.repository }}" \
+            --sha "${{ inputs.head-sha }}" \
+            --run-url "${{ inputs.run-url }}"
+
+      - uses: dawidd6/action-send-mail@db36373cbed0fba7d5e12c338b580277550bdba1
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          secure: ${{ secrets.SMTP_SECURE != '0' }}
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASS }}
+          subject: ${{ steps.mail.outputs.subject }}
+          to: ${{ secrets.REVIEW_EMAIL }}
+          from: ${{ secrets.SMTP_FROM }}
+          body: ${{ steps.mail.outputs.body }}
+
+  release:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    environment: release-confirm
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.head-sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: true
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        if: inputs.install-command != ''
+        run: ${{ inputs.install-command }}
+
+      - name: Run release gate/tests
+        if: inputs.test-command != ''
+        run: ${{ inputs.test-command }}
+
+      - name: Build application
+        run: ${{ inputs.build-command }}
+
+      - name: Package release asset
+        id: package
+        env:
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+          ARTIFACT_BASE: ${{ inputs.artifact-base }}
+          EXTRA_FILES: ${{ inputs.extra-files }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          NAME="${ARTIFACT_BASE}-${VERSION}"
+          mkdir -p /tmp/release-assets
+          tar -czf "/tmp/release-assets/${NAME}.tgz" -C "$ARTIFACT_PATH" .
+          for file in $EXTRA_FILES; do
+            cp "$file" "/tmp/release-assets/"
+          done
+          (cd /tmp/release-assets && sha256sum "${NAME}.tgz" > "${NAME}.tgz.sha256")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "asset=${NAME}.tgz" >> "$GITHUB_OUTPUT"
+
+      - name: Create tag before release
+        env:
+          TAG: ${{ steps.package.outputs.tag }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists"
+            exit 1
+          fi
+          git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
+          git push origin "refs/tags/${TAG}"
+
+      - name: Upload GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/release-assets/* --clobber
+          else
+            gh release create "$TAG" /tmp/release-assets/* --title "$TAG" --generate-notes
+          fi
