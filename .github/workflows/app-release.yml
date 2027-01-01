@@ -72,7 +72,7 @@ jobs:
             --name "${{ inputs.project-name }}" \
             --repo "${{ github.repository }}" \
             --sha "${{ inputs.head-sha }}" \
-            --run-url "${{ inputs.run-url }}"
+            --run-url "${{ inputs.run-url || format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}"
 
       - uses: dawidd6/action-send-mail@db36373cbed0fba7d5e12c338b580277550bdba1
         with:
@@ -85,6 +85,7 @@ jobs:
           to: ${{ secrets.REVIEW_EMAIL }}
           from: ${{ secrets.SMTP_FROM }}
           body: ${{ steps.mail.outputs.body }}
+          content_type: text/html
 
   release:
     runs-on: ${{ inputs.runner }}
