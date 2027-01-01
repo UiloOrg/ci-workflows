@@ -1,0 +1,148 @@
+name: Pages Deploy
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Pinned commit SHA of UiloOrg/ci-workflows
+        type: string
+        required: true
+      project-name:
+        description: Pages project/repository name
+        type: string
+        default: site
+      install-command:
+        description: Command to install build dependencies (empty to skip)
+        type: string
+        default: pnpm install --frozen-lockfile --ignore-workspace
+      build-command:
+        description: Command that builds the Pages output
+        type: string
+        required: true
+      artifact-path:
+        description: Directory containing built Pages output
+        type: string
+        required: true
+      submodules:
+        description: Submodules value for actions/checkout
+        type: string
+        default: recursive
+      sync-root-repo:
+        description: Optional organization root Pages repo to sync
+        type: string
+        default: ''
+      sync-root-command:
+        description: Optional command rebuilding output with root base path
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notify
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Prepare Pages confirmation email
+        id: mail
+        run: |
+          node .ci-workflows/.github/scripts/notify-request.mjs \
+            --kind pages \
+            --name "${{ inputs.project-name }}" \
+            --repo "${{ github.repository }}" \
+            --sha "${{ github.sha }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - uses: dawidd6/action-send-mail@db36373cbed0fba7d5e12c338b580277550bdba1
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          secure: ${{ secrets.SMTP_SECURE != '0' }}
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASS }}
+          subject: ${{ steps.mail.outputs.subject }}
+          to: ${{ secrets.REVIEW_EMAIL }}
+          from: ${{ secrets.SMTP_FROM }}
+          body: ${{ steps.mail.outputs.body }}
+
+  deploy:
+    needs: notify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          submodules: ${{ inputs.submodules }}
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install build dependencies
+        if: inputs.install-command != ''
+        run: ${{ inputs.install-command }}
+
+      - name: Build Pages site
+        run: ${{ inputs.build-command }}
+
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ inputs.artifact-path }}
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@87c3283f01cd6fe19a0ab93a23b2f6fcba5a8e42
+
+      - name: Rebuild root-path site
+        if: inputs.sync-root-repo != ''
+        run: ${{ inputs.sync-root-command }}
+
+      - name: Checkout organization root Pages repository
+        if: inputs.sync-root-repo != ''
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ inputs.sync-root-repo }}
+          ref: main
+          token: ${{ secrets.UILO_PAGES_TOKEN }}
+          path: root-pages
+
+      - name: Sync root-path site
+        if: inputs.sync-root-repo != ''
+        env:
+          ARTIFACT_PATH: ${{ inputs.artifact-path }}
+        run: |
+          set -euo pipefail
+          find root-pages -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -a "${ARTIFACT_PATH}/." root-pages/
+          touch root-pages/.nojekyll
+          git -C root-pages config user.name 'UiloAgent DsV4.1'
+          git -C root-pages config user.email '35365908+Binote@users.noreply.github.com'
+          git -C root-pages add --all
+          if git -C root-pages diff --cached --quiet; then
+            echo 'Root site unchanged'
+          else
+            git -C root-pages commit -m 'chore: 同步根文档矩阵站点'
+            git -C root-pages push origin main
+          fi
