@@ -1,0 +1,99 @@
+name: PR Review Notification
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Pinned commit SHA of UiloOrg/ci-workflows
+        type: string
+        required: true
+      head-sha:
+        description: Head commit SHA to resolve the open PR
+        type: string
+        required: true
+      run-url:
+        description: Successful checks/run URL
+        type: string
+        required: true
+      run-name:
+        description: Workflow or check run name
+        type: string
+        default: CI
+      check-name:
+        description: Check name for dedupe key
+        type: string
+        default: CI
+      conclusion:
+        description: Completed conclusion; only success sends notification
+        type: string
+        default: success
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notify
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Prepare notification
+        id: prepare
+        if: inputs.conclusion == 'success' && inputs.run-url != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node .ci-workflows/.github/scripts/notify-pr.mjs \
+            --head-sha "${{ inputs.head-sha }}" \
+            --run-url "${{ inputs.run-url }}" \
+            --run-name "${{ inputs.run-name }}" \
+            --check-name "${{ inputs.check-name }}"
+
+      - name: Prepare cache directory
+        if: steps.prepare.outputs.has_pr == 'true'
+        run: mkdir -p /tmp/uilo-notify-cache
+
+      - name: Check notification dedupe
+        id: cache
+        if: steps.prepare.outputs.has_pr == 'true'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: /tmp/uilo-notify-cache
+          key: uilo-notify-${{ steps.prepare.outputs.dedupe_key }}
+
+      - name: Read notification content
+        id: mail
+        if: steps.prepare.outputs.has_pr == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          {
+            echo "subject=$(cat /tmp/uilo-notify/subject.txt)"
+            echo "body<<UILO_NOTIFY_BODY_EOF"
+            cat /tmp/uilo-notify/body.txt
+            echo "UILO_NOTIFY_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Send review email
+        if: steps.prepare.outputs.has_pr == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: dawidd6/action-send-mail@db36373cbed0fba7d5e12c338b580277550bdba1
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          secure: ${{ secrets.SMTP_SECURE != '0' }}
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASS }}
+          subject: ${{ steps.mail.outputs.subject }}
+          to: ${{ secrets.REVIEW_EMAIL }}
+          from: ${{ secrets.SMTP_FROM }}
+          body: ${{ steps.mail.outputs.body }}
+
+      - name: Record notification dedupe marker
+        if: steps.prepare.outputs.has_pr == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: echo "${{ steps.prepare.outputs.dedupe_key }}" > /tmp/uilo-notify-cache/sent
