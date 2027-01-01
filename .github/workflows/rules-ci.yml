@@ -1,0 +1,76 @@
+name: Rules CI
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Pinned commit SHA of UiloOrg/ci-workflows containing this script
+        type: string
+        required: true
+    secrets:
+      UILO_RULES_READ_TOKEN:
+        description: Read-only token for private rule repositories and paired peer PRs
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          token: ${{ secrets.UILO_RULES_READ_TOKEN || github.token }}
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Validate rules
+        env:
+          UILO_RULES_READ_TOKEN: ${{ secrets.UILO_RULES_READ_TOKEN }}
+        run: node .ci-workflows/.github/scripts/rules-ci.mjs check
+
+      - name: Check DCO sign-off
+        if: github.event_name == 'pull_request'
+        env:
+          UILO_RULES_READ_TOKEN: ${{ secrets.UILO_RULES_READ_TOKEN }}
+        run: node .ci-workflows/.github/scripts/rules-ci.mjs dco
+
+  l10n-paired:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Check paired-language PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UILO_RULES_READ_TOKEN: ${{ secrets.UILO_RULES_READ_TOKEN }}
+        run: node .ci-workflows/.github/scripts/rules-ci.mjs paired
