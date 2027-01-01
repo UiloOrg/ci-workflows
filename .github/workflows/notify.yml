@@ -93,6 +93,7 @@ jobs:
           to: ${{ secrets.REVIEW_EMAIL }}
           from: ${{ secrets.SMTP_FROM }}
           body: ${{ steps.mail.outputs.body }}
+          content_type: text/html
 
       - name: Record notification dedupe marker
         if: steps.prepare.outputs.has_pr == 'true' && steps.cache.outputs.cache-hit != 'true'

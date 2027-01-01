@@ -13,23 +13,42 @@ const version = arg('--version', '');
 const runUrl = arg('--run-url', '');
 const project = arg('--name', repo.split('/')[1] || 'site');
 
+const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
+
 const subject =
   kind === 'pages'
     ? `[${repo}] Pages 发布需要产品确认：${project}`
     : `[${repo}] 发布需要产品确认：${version || project}`;
+const runLink = runUrl
+  ? `<a href="${escapeHtml(runUrl)}">${escapeHtml(runUrl)}</a>`
+  : '未提供运行链接';
 const body = [
-  `仓库：${repo}`,
+  `仓库：${escapeHtml(repo)}`,
   `类型：${kind === 'pages' ? '文档站 Pages 部署' : '版本发布'}`,
-  version ? `版本：${version}` : '',
-  `提交：${sha}`,
-  `运行记录：${runUrl}`,
+  version ? `版本：${escapeHtml(version)}` : '',
+  `提交：${escapeHtml(sha)}`,
+  `运行记录：${runLink}`,
   '',
   kind === 'pages'
     ? '审批后执行 Pages 部署；未确认前不会部署。'
     : '审批（release-confirm）后才执行 tag、npm publish 与 GitHub Release；不会自动发布。',
 ]
   .filter(Boolean)
-  .join('\n');
+  .join('<br>\n');
 fs.mkdirSync('/tmp/uilo-notify', { recursive: true });
 fs.writeFileSync('/tmp/uilo-notify/subject.txt', subject);
 fs.writeFileSync('/tmp/uilo-notify/body.txt', body);
