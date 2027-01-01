@@ -78,7 +78,11 @@ const main = async () => {
   const additions = files.reduce((sum, item) => sum + Number(item.additions ?? 0), 0);
   const deletions = files.reduce((sum, item) => sum + Number(item.deletions ?? 0), 0);
   const title = sanitize(pr.title);
-  const fileSummary = files
+  const fileSummaryPlain = files
+    .slice(0, 8)
+    .map((item) => `${item.filename} (+${item.additions ?? 0}/-${item.deletions ?? 0})`)
+    .join('\n');
+  const fileSummaryHtml = files
     .slice(0, 8)
     .map(
       (item) =>
@@ -87,13 +91,28 @@ const main = async () => {
     .join('<br>');
   const subject = `[${repoFull}] PR #${pr.number} 需要审核：${title}`;
   const body = [
+    `仓库：${repoFull}`,
+    `PR：#${pr.number} ${title}`,
+    `作者：${pr.user?.login ?? 'unknown'}`,
+    `分支：${pr.head?.ref ?? 'unknown'} → ${pr.base?.ref ?? 'unknown'}`,
+    `提交：${headSha}`,
+    `文件：${files.length} 个，+${additions}/-${deletions}`,
+    fileSummaryPlain ? `变更摘要：\n${fileSummaryPlain}` : '',
+    `检查：${runName}（${checkName}） ${runUrl}`,
+    `PR 链接：${pr.html_url}`,
+    '',
+    '审批后 Auto-merge，发布/部署需产品确认。',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const htmlBody = [
     `仓库：${escapeHtml(repoFull)}`,
     `PR：#${pr.number} ${escapeHtml(title)}`,
     `作者：${escapeHtml(pr.user?.login ?? 'unknown')}`,
     `分支：${escapeHtml(pr.head?.ref ?? 'unknown')} → ${escapeHtml(pr.base?.ref ?? 'unknown')}`,
     `提交：${escapeHtml(headSha)}`,
     `文件：${files.length} 个，+${additions}/-${deletions}`,
-    fileSummary ? `变更摘要：<br>${fileSummary}` : '',
+    fileSummaryHtml ? `变更摘要：<br>${fileSummaryHtml}` : '',
     `检查：${escapeHtml(runName)}（${escapeHtml(checkName)}） <a href="${escapeHtml(runUrl)}">${escapeHtml(runUrl)}</a>`,
     `PR 链接：<a href="${escapeHtml(pr.html_url)}">${escapeHtml(pr.html_url)}</a>`,
     '',
@@ -104,6 +123,7 @@ const main = async () => {
   fs.mkdirSync('/tmp/uilo-notify', { recursive: true });
   fs.writeFileSync('/tmp/uilo-notify/subject.txt', subject);
   fs.writeFileSync('/tmp/uilo-notify/body.txt', body);
+  fs.writeFileSync('/tmp/uilo-notify/body.html', htmlBody);
   output('has_pr', 'true');
   output('pr_number', String(pr.number));
   output(

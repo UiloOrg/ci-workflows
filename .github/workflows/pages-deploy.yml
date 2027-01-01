@@ -71,7 +71,7 @@ jobs:
           to: ${{ secrets.REVIEW_EMAIL }}
           from: ${{ secrets.SMTP_FROM }}
           body: ${{ steps.mail.outputs.body }}
-          content_type: text/html
+          html_body: ${{ steps.mail.outputs.html_body }}
 
   deploy:
     needs: notify
