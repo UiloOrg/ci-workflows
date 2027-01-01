@@ -34,14 +34,14 @@ const subject =
     ? `[${repo}] Pages 发布需要产品确认：${project}`
     : `[${repo}] 发布需要产品确认：${version || project}`;
 const runLink = runUrl
-  ? `<a href="${escapeHtml(runUrl)}">${escapeHtml(runUrl)}</a>`
-  : '未提供运行链接';
+  ? `<a href="${escapeHtml(runUrl)}">打开审核页</a>`
+  : '未提供审核链接';
 const body = [
   `仓库：${escapeHtml(repo)}`,
   `类型：${kind === 'pages' ? '文档站 Pages 部署' : '版本发布'}`,
   version ? `版本：${escapeHtml(version)}` : '',
   `提交：${escapeHtml(sha)}`,
-  `运行记录：${runLink}`,
+  `审核页：${runLink}${runUrl ? `（${escapeHtml(runUrl)}）` : ''}`,
   '',
   kind === 'pages'
     ? '审批后执行 Pages 部署；未确认前不会部署。'
