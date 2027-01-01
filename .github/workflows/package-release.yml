@@ -1,0 +1,307 @@
+name: Package Release
+
+on:
+  workflow_call:
+    inputs:
+      ci-ref:
+        description: Pinned commit SHA of UiloOrg/ci-workflows
+        type: string
+        required: true
+      head-sha:
+        description: Main commit SHA whose CI succeeded
+        type: string
+        required: true
+      mode:
+        description: auto, plan, or publish
+        type: string
+        default: auto
+      run-url:
+        description: CI run URL for notification
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+      labels: ${{ steps.classify.outputs.labels }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Classify main CI result
+        id: classify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node .ci-workflows/.github/scripts/release-classify.mjs \
+            --sha "${{ inputs.head-sha }}" \
+            --mode "${{ inputs.mode }}"
+
+  notify:
+    needs: classify
+    if: needs.classify.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: notify
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: UiloOrg/ci-workflows
+          ref: ${{ inputs.ci-ref }}
+          path: .ci-workflows
+
+      - name: Prepare release confirmation email
+        id: mail
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node .ci-workflows/.github/scripts/notify-request.mjs \
+            --kind release \
+            --repo "${{ github.repository }}" \
+            --sha "${{ inputs.head-sha }}" \
+            --run-url "${{ inputs.run-url }}"
+
+      - uses: dawidd6/action-send-mail@db36373cbed0fba7d5e12c338b580277550bdba1
+        with:
+          server_address: ${{ secrets.SMTP_HOST }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          secure: ${{ secrets.SMTP_SECURE != '0' }}
+          username: ${{ secrets.SMTP_USER }}
+          password: ${{ secrets.SMTP_PASS }}
+          subject: ${{ steps.mail.outputs.subject }}
+          to: ${{ secrets.REVIEW_EMAIL }}
+          from: ${{ secrets.SMTP_FROM }}
+          body: ${{ steps.mail.outputs.body }}
+
+  plan:
+    needs: classify
+    if: needs.classify.outputs.mode == 'plan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release-plan
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+    steps:
+      - name: Create release app token
+        id: app-token
+        uses: actions/create-github-app-token@ad38cffc07bac6e3857755914c4c88bfd2db4da4
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+          token: ${{ steps.app-token.outputs.token }}
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+
+      - name: Build release plan
+        id: plan
+        env:
+          UILO_PR_LABELS: ${{ needs.classify.outputs.labels }}
+          UILO_RELEASE_REASON: ${{ needs.classify.outputs.reason }}
+        run: |
+          set -euo pipefail
+          pnpm exec uilo-release plan > /tmp/release-plan.json
+          cat /tmp/release-plan.json
+          node -e "const fs=require('node:fs'); const p=require('/tmp/release-plan.json'); const reason=String(p.reason||'').replace(/\\r?\\n/g,' '); fs.appendFileSync(process.env.GITHUB_OUTPUT, 'publish='+p.publish+'\\nbump='+p.bump+'\\nnext='+p.nextVersion+'\\ncurrent='+p.currentVersion+'\\nreason='+reason+'\\n');"
+
+      - name: Prepare release branch and files
+        id: prepare
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          BUMP: ${{ steps.plan.outputs.bump }}
+          REASON: ${{ steps.plan.outputs.reason }}
+        run: |
+          set -euo pipefail
+          git config user.name 'UiloAgent DsV4.1'
+          git config user.email '35365908+Binote@users.noreply.github.com'
+          git checkout -B release/next
+          pnpm exec uilo-release prepare-pr --bump "$BUMP" --reason "$REASON"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
+            echo "No release file changes"
+          else
+            NAME=$(node -p "require('./package.json').name")
+            NEXT=$(node -p "require('./package.json').version")
+            git commit -m "chore(release): ${NAME}@${NEXT}"
+            git push --force-with-lease origin HEAD:release/next
+            echo "prepared=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update release pull request
+        if: steps.plan.outputs.publish == 'true' && steps.prepare.outputs.prepared == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BUMP: ${{ steps.plan.outputs.bump }}
+          REASON: ${{ steps.plan.outputs.reason }}
+          CURRENT: ${{ steps.plan.outputs.current }}
+          NEXT: ${{ steps.plan.outputs.next }}
+        run: |
+          set -euo pipefail
+          NAME=$(node -p "require('./package.json').name")
+          TITLE="chore(release): ${NAME}@${NEXT}"
+          cat > /tmp/release-pr-body.md <<EOF
+          ## Release plan
+
+          - Package: \`${NAME}\`
+          - Version: \`${CURRENT}\` → \`${NEXT}\`
+          - Bump: \`${BUMP}\`
+          - Reason: ${REASON:-N/A}
+
+          由 release-plan 生成；合并后主分支 CI 成功并通过 release-confirm 环境审批才会发布。
+          EOF
+          gh label create release --color 0E8A16 >/dev/null 2>&1 || true
+          gh label create "release:${BUMP}" --color 1D76DB >/dev/null 2>&1 || true
+          NUMBER=$(gh pr list --head release/next --base main --state open --json number -q '.[0].number' || true)
+          if [ -n "$NUMBER" ]; then
+            gh pr edit "$NUMBER" --title "$TITLE" --body-file /tmp/release-pr-body.md
+            gh pr edit "$NUMBER" --add-label release --add-label "release:${BUMP}" >/dev/null
+          else
+            gh pr create --base main --head release/next --title "$TITLE" --body-file /tmp/release-pr-body.md --label release --label "release:${BUMP}"
+          fi
+
+  publish:
+    needs: classify
+    if: needs.classify.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release-confirm
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.head-sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Ensure supported npm
+        run: npm install -g npm@11.10.0
+
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+
+      - name: Verify pending SHA is still an ancestor of main
+        env:
+          HEAD_SHA: ${{ inputs.head-sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$HEAD_SHA" origin/main; then
+            echo "::error::pending_sha $HEAD_SHA is no longer an ancestor of main"
+            exit 1
+          fi
+
+      - name: Check existing tag or published version
+        id: state
+        run: |
+          set -euo pipefail
+          NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="${NAME}@${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || npm view "${NAME}@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Already released ${TAG}; skipping publish"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Tag before publish
+        if: steps.state.outputs.skip != 'true'
+        env:
+          HEAD_SHA: ${{ inputs.head-sha }}
+          TAG: ${{ steps.state.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
+          git push origin "refs/tags/${TAG}"
+          git rev-parse "$TAG"
+
+      - name: Prepublish guard
+        if: steps.state.outputs.skip != 'true'
+        run: pnpm exec uilo-release prepublish-guard
+
+      - name: Build once
+        if: steps.state.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if node -e "process.exit(require('./package.json').scripts?.build ? 0 : 1)"; then
+            pnpm run build
+          fi
+
+      - name: Create tarball for GitHub Release
+        if: steps.state.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release-assets
+          npm pack --ignore-scripts --pack-destination /tmp/release-assets
+
+      - name: Publish to npm via Trusted Publishing OIDC
+        if: steps.state.outputs.skip != 'true'
+        env:
+          NPM_CONFIG_PROVENANCE: 'true'
+        run: npm publish --access public --provenance --ignore-scripts --registry https://registry.npmjs.org/
+
+      - name: Verify published package
+        if: steps.state.outputs.skip != 'true'
+        run: pnpm exec uilo-release verify
+
+      - name: Create or update GitHub Release
+        if: steps.state.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.state.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/release-assets/*.tgz --clobber
+          else
+            gh release create "$TAG" /tmp/release-assets/*.tgz --title "$TAG" --generate-notes
+          fi
+
+      - name: Cleanup release branch
+        if: steps.state.outputs.skip != 'true'
+        run: git push origin --delete release/next || true
