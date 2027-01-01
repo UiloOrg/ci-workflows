@@ -19,6 +19,10 @@ on:
         description: CI run URL for notification
         type: string
         default: ''
+      provenance:
+        description: Generate npm provenance (requires public source repository)
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -242,9 +246,9 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           TAG="${NAME}@${VERSION}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null || npm view "${NAME}@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
+          if npm view "${NAME}@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Already released ${TAG}; skipping publish"
+            echo "Already published ${TAG}; skipping publish"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -258,8 +262,17 @@ jobs:
           set -euo pipefail
           git config user.name 'UiloAgent DsV4.1'
           git config user.email '35365908+Binote@users.noreply.github.com'
-          git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
-          git push origin "refs/tags/${TAG}"
+          git fetch origin --no-tags tag "$TAG" >/dev/null 2>&1 || true
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            if [ "$(git rev-parse "${TAG}^{commit}")" != "$HEAD_SHA" ]; then
+              echo "::error::existing tag ${TAG} does not point to ${HEAD_SHA}"
+              exit 1
+            fi
+            echo "Reusing existing tag ${TAG}"
+          else
+            git tag -a "$TAG" -m "$TAG" "$HEAD_SHA"
+            git push origin "refs/tags/${TAG}"
+          fi
           git rev-parse "$TAG"
 
       - name: Prepublish guard
@@ -327,8 +340,8 @@ jobs:
       - name: Publish to npm via Trusted Publishing OIDC
         if: steps.state.outputs.skip != 'true'
         env:
-          NPM_CONFIG_PROVENANCE: 'true'
-        run: npm publish --access public --provenance --ignore-scripts --registry https://registry.npmjs.org/
+          NPM_CONFIG_PROVENANCE: ${{ inputs.provenance }}
+        run: npm publish --access public ${{ inputs.provenance && '--provenance' || '' }} --ignore-scripts --registry https://registry.npmjs.org/
 
       - name: Verify published package
         if: steps.state.outputs.skip != 'true'
