@@ -64,7 +64,11 @@ jobs:
             fi
             node -e "const fs = require('node:fs'); const u = new URL(process.env.REGISTRY); fs.appendFileSync('.npmrc', '@uilo:registry=' + process.env.REGISTRY + '\\n//' + u.host + '/:_authToken=' + process.env.REGISTRY_TOKEN + '\\n');"
           fi
-          pnpm install --frozen-lockfile --ignore-workspace
+          if [ -f pnpm-workspace.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install --frozen-lockfile --ignore-workspace
+          fi
 
       - name: Run package CI
         env:
