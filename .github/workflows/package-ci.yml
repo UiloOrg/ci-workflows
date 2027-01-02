@@ -70,6 +70,12 @@ jobs:
             pnpm install --frozen-lockfile --ignore-workspace
           fi
 
+      - name: Install Playwright Chromium
+        run: |
+          if node -e "const p=require('./package.json'); const d={...(p.dependencies||{}),...(p.devDependencies||{})}; process.exit(d.playwright||d['@playwright/test']?0:1)"; then
+            pnpm exec playwright install --with-deps chromium
+          fi
+
       - name: Run package CI
         env:
           UILO_RULES_READ_TOKEN: ${{ secrets.UILO_RULES_READ_TOKEN }}
